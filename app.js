@@ -57,6 +57,13 @@ let stepState      = null;  // filterstatus van de stapdetectie
 // Voice
 const VOICE_KEY   = 'hardloop-voice';
 const HISTORY_KEY = 'hardloop-history';
+// Aanraakslot
+const UNLOCK_HOLD_MS = 2000;
+let isLocked      = false;
+let unlockStart   = 0;     // performance.now() bij begin van ingedrukt houden
+let unlockRaf     = null;
+let unlockOrigin  = null;  // startpositie van de vinger
+
 let historyFilter = null;  // null = alle schema's, anders de schemanaam
 let selectedVoice = null;
 let prefVoiceName = '';
@@ -83,6 +90,7 @@ let $schemaSelect, $schemaName,
     $btnPause, $btnStop,
     $resultTime, $resultDistance, $resultDistBlock, $resultTitle, $resultSchemaName,
     $resultSteps, $resultStepsBlock,
+    $lockOverlay, $lockPhase, $lockTime, $lockRingFill,
     $toast;
 
 /* =====================================================
@@ -391,6 +399,13 @@ function updateRunDisplay(blockRem) {
     $runDistance.textContent = '';
   }
 
+  // Aanraakslot: fase en tijd ook op het zwarte scherm
+  if (isLocked) {
+    $lockPhase.textContent = $phaseType.textContent;
+    $lockPhase.className   = 'lock-phase ' + (phase.type === 'run' ? 'run' : 'walk');
+    $lockTime.textContent  = fmt(blockRem);
+  }
+
   // Stappen + cadans
   if (stepSensorSeen) {
     const spm = currentCadence();
@@ -401,6 +416,7 @@ function updateRunDisplay(blockRem) {
 }
 
 function showResults(completed) {
+  unlockScreen();
   stopGeoTracking();
   stopStepCounting();
 
@@ -721,6 +737,19 @@ function bindEvents() {
     if (confirm('Training stoppen?')) stopWorkout();
   });
 
+  // Aanraakslot
+  document.getElementById('btn-lock').addEventListener('click', lockScreen);
+  $lockOverlay.addEventListener('pointerdown',   startUnlockHold);
+  $lockOverlay.addEventListener('pointermove',   moveUnlockHold);
+  $lockOverlay.addEventListener('pointerup',     cancelUnlockHold);
+  $lockOverlay.addEventListener('pointercancel', cancelUnlockHold);
+  $lockOverlay.addEventListener('pointerleave',  cancelUnlockHold);
+  $lockOverlay.addEventListener('contextmenu',   e => e.preventDefault());
+  window.addEventListener('popstate', () => {
+    // Terugknop terwijl vergrendeld: niet weggaan, slot blijft actief
+    if (isLocked) history.pushState({ hardloopLock: true }, '');
+  });
+
   // Results → terug
   document.getElementById('btn-results-back').addEventListener('click', () => showView('setup'));
 
@@ -781,6 +810,10 @@ function init() {
   $progressFill      = document.getElementById('progress-fill');
   $runDistance       = document.getElementById('run-distance');
   $runSteps          = document.getElementById('run-steps');
+  $lockOverlay       = document.getElementById('lock-overlay');
+  $lockPhase         = document.getElementById('lock-phase');
+  $lockTime          = document.getElementById('lock-time');
+  $lockRingFill      = document.getElementById('lock-ring-fill');
   $resultSteps       = document.getElementById('result-steps');
   $resultStepsBlock  = document.getElementById('result-steps-block');
   $btnPause          = document.getElementById('btn-pause');
@@ -859,6 +892,57 @@ function stopGeoTracking() {
     navigator.geolocation.clearWatch(geoWatchId);
     geoWatchId = null;
   }
+}
+
+/* =====================================================
+   AANRAAKSLOT
+   Zwart scherm dat aanrakingen blokkeert; scherm blijft aan
+   (wake lock), dus spraak, GPS en stappen lopen door.
+   ===================================================== */
+
+function lockScreen() {
+  if (isLocked || !isRunning) return;
+  isLocked = true;
+  $lockOverlay.hidden = false;
+  updateRunDisplay();
+  // Terugknop van Android afvangen zolang het slot actief is
+  history.pushState({ hardloopLock: true }, '');
+}
+
+function unlockScreen() {
+  if (!isLocked) return;
+  isLocked = false;
+  cancelUnlockHold();
+  $lockOverlay.hidden = true;
+  if (history.state && history.state.hardloopLock) history.back();
+}
+
+function startUnlockHold(e) {
+  e.preventDefault();
+  cancelUnlockHold();          // tweede vinger: opnieuw beginnen
+  unlockStart  = performance.now();
+  unlockOrigin = { x: e.clientX, y: e.clientY };
+  const step = () => {
+    const p = (performance.now() - unlockStart) / UNLOCK_HOLD_MS;
+    $lockRingFill.style.height = Math.min(100, p * 100) + '%';
+    if (p >= 1) { unlockScreen(); return; }
+    unlockRaf = requestAnimationFrame(step);
+  };
+  unlockRaf = requestAnimationFrame(step);
+}
+
+function moveUnlockHold(e) {
+  // Bewegen (bijv. stof in je broekzak) breekt het ontgrendelen af
+  if (unlockOrigin && Math.hypot(e.clientX - unlockOrigin.x, e.clientY - unlockOrigin.y) > 30) {
+    cancelUnlockHold();
+  }
+}
+
+function cancelUnlockHold() {
+  cancelAnimationFrame(unlockRaf);
+  unlockRaf    = null;
+  unlockOrigin = null;
+  if ($lockRingFill) $lockRingFill.style.height = '0%';
 }
 
 /* =====================================================

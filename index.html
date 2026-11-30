@@ -196,9 +196,21 @@
 
       <div class="run-controls">
         <button id="btn-pause" class="btn btn-pause-run">Pauze</button>
+        <button id="btn-lock" class="btn btn-lock-run" aria-label="Scherm vergrendelen">🔒</button>
         <button id="btn-stop" class="btn btn-stop-run">Stop</button>
       </div>
 
+    </div>
+  </div>
+
+
+  <!-- ============ AANRAAKSLOT ============ -->
+  <div id="lock-overlay" class="lock-overlay" hidden>
+    <div id="lock-phase" class="lock-phase"></div>
+    <div id="lock-time" class="lock-time"></div>
+    <div class="lock-unlock">
+      <div class="lock-ring"><div id="lock-ring-fill" class="lock-ring-fill"></div>🔒</div>
+      <p class="lock-hint">Houd 2 seconden ingedrukt om te ontgrendelen</p>
     </div>
   </div>
 

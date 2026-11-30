@@ -506,6 +506,90 @@ main {
   border: 2px solid rgba(239,83,80,.35);
 }
 
+.btn-lock-run {
+  padding: 20px 18px;
+  font-size: 20px;
+  border-radius: var(--radius);
+  background: var(--surface);
+  border: 2px solid var(--border);
+}
+
+/* =====================================================
+   AANRAAKSLOT
+   ===================================================== */
+
+.lock-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  background: #000;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 18px;
+  padding: 24px 16px;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+
+.lock-phase {
+  font-size: 22px;
+  font-weight: 700;
+  letter-spacing: 2px;
+  text-transform: uppercase;
+  opacity: .6;
+}
+.lock-phase.run  { color: var(--run); }
+.lock-phase.walk { color: var(--walk); }
+
+.lock-time {
+  font-size: 72px;
+  font-weight: 200;
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+  opacity: .45;
+}
+
+.lock-unlock {
+  position: absolute;
+  bottom: 48px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+
+.lock-ring {
+  position: relative;
+  width: 72px;
+  height: 72px;
+  border-radius: 50%;
+  border: 2px solid var(--border);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 26px;
+  overflow: hidden;
+}
+
+.lock-ring-fill {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 0%;
+  background: var(--run-bg);
+}
+
+.lock-hint {
+  font-size: 13px;
+  color: var(--muted);
+  opacity: .7;
+}
+
 /* =====================================================
    TOAST
    ===================================================== */
