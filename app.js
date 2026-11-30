@@ -58,6 +58,8 @@ const VOICE_KEY   = 'hardloop-voice';
 const HISTORY_KEY = 'hardloop-history';
 // Aanraakslot
 const UNLOCK_HOLD_MS = 2000;
+const AUTO_LOCK_MS   = 5000;  // na start automatisch vergrendelen
+let autoLockTimer = null;
 let isLocked      = false;
 let unlockStart   = 0;     // performance.now() bij begin van ingedrukt houden
 let unlockRaf     = null;
@@ -287,6 +289,12 @@ function startWorkout() {
   speak(...phaseAnnouncement(0));
   updateRunDisplay(phases[0].duration);
   startClock();
+
+  // Na een paar seconden automatisch het aanraakslot aan
+  clearTimeout(autoLockTimer);
+  autoLockTimer = setTimeout(() => {
+    if (isRunning && !isPaused) lockScreen();
+  }, AUTO_LOCK_MS);
 }
 
 function tick() {
