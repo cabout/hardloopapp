@@ -37,11 +37,10 @@ let isRunning   = false;
 let isPaused    = false;
 let announced10      = false;
 let announceSeconds  = 0;  // copied from schema at start
-let isSpeechPending  = false; // true while transition announcement plays
-let speechGen        = 0;     // bumped each call to detect cancelled utterances
 let wakeLock    = null;
 let wakeLockVis = null;
-let rafId       = null;
+let wakeLockWarned = false;
+let timerId     = null;
 
 // GPS
 let geoWatchId     = null;
@@ -159,51 +158,60 @@ function phaseAnnouncement(i) {
   return [`Begin met ${dur} ${act}`];
 }
 
-// Speak transition texts, then call beginPhase() when the last utterance ends
-function speakThenStart(texts) {
-  isSpeechPending = true;
-  updateRunDisplay(phases[phaseIdx].duration); // frozen at full phase time
+/* =====================================================
+   KLOK
+   De klok loopt altijd door; aankondigingen worden over de
+   lopende fase heen uitgesproken (niet meer wachten op de spraak).
+   setInterval in plaats van requestAnimationFrame: rAF stopt
+   volledig zodra het scherm uit gaat, een interval niet.
+   ===================================================== */
 
-  if (!window.speechSynthesis || !texts.length) { beginPhase(); return; }
-
-  speechSynthesis.cancel();
-  const gen = ++speechGen;
-
-  texts.forEach((text, i) => {
-    const u = new SpeechSynthesisUtterance(text);
-    u.lang  = 'nl-NL';
-    u.rate  = 0.95;
-    u.pitch = 1.0;
-    if (selectedVoice) u.voice = selectedVoice;
-    if (i === texts.length - 1) {
-      const done = () => { if (isRunning && gen === speechGen) beginPhase(); };
-      u.onend  = done;
-      u.onerror = done; // fallback if speech fails
-    }
-    speechSynthesis.speak(u);
-  });
+function startClock() {
+  stopClock();
+  timerId = setInterval(tick, 250);
 }
 
-function beginPhase() {
-  isSpeechPending = false;
-  if (isPaused) return; // resumeWorkout() will start RAF when user resumes
-  phaseStart = Date.now();
-  rafId = requestAnimationFrame(tick);
+function stopClock() {
+  if (timerId !== null) { clearInterval(timerId); timerId = null; }
 }
 
 /* =====================================================
    WAKE LOCK
    ===================================================== */
 
-async function acquireWakeLock() {
-  if (!('wakeLock' in navigator)) return;
+// Vraag het scherm-aan-slot (opnieuw) aan. Android kan het zelf intrekken,
+// bijv. bij batterijbesparing of na een melding; dan vragen we het opnieuw.
+async function requestWakeLock() {
+  if (!('wakeLock' in navigator)) {
+    warnWakeLock('Deze browser kan het scherm niet aan houden.');
+    return;
+  }
+  if (!isRunning || document.visibilityState !== 'visible') return;
+  if (wakeLock && !wakeLock.released) return;
   try {
     wakeLock = await navigator.wakeLock.request('screen');
-  } catch (_) {}
+    wakeLock.addEventListener('release', () => {
+      wakeLock = null;
+      if (isRunning) setTimeout(requestWakeLock, 500);
+    });
+  } catch (_) {
+    warnWakeLock('Scherm aan houden lukt niet. Staat batterijbesparing aan?');
+  }
+}
 
-  wakeLockVis = async () => {
-    if (isRunning && !isPaused && document.visibilityState === 'visible') {
-      try { wakeLock = await navigator.wakeLock.request('screen'); } catch (_) {}
+function warnWakeLock(msg) {
+  if (wakeLockWarned) return;   // één keer per training
+  wakeLockWarned = true;
+  toast(msg);
+}
+
+function acquireWakeLock() {
+  wakeLockWarned = false;
+  requestWakeLock();
+  wakeLockVis = () => {
+    if (document.visibilityState === 'visible') {
+      requestWakeLock();
+      if (isRunning && !isPaused) tick();   // direct bijwerken na terugkomen
     }
   };
   document.addEventListener('visibilitychange', wakeLockVis);
@@ -276,16 +284,35 @@ function startWorkout() {
   showView('running');
   acquireWakeLock();
   startGeoTracking();
-  speakThenStart(phaseAnnouncement(0));
+  speak(...phaseAnnouncement(0));
+  updateRunDisplay(phases[0].duration);
+  startClock();
 }
 
 function tick() {
   if (!isRunning || isPaused) return;
 
-  const now     = Date.now();
-  const elapsed = phaseAccum + (now - phaseStart) / 1000;
-  const phase   = phases[phaseIdx];
-  const rem     = phase.duration - elapsed;
+  const now   = Date.now();
+  let elapsed = phaseAccum + (now - phaseStart) / 1000;
+
+  // Fase(s) voorbij? Ook meerdere tegelijk, als de telefoon even stil heeft gelegen.
+  let advanced = false;
+  while (elapsed >= phases[phaseIdx].duration) {
+    elapsed -= phases[phaseIdx].duration;
+    phaseIdx++;
+    advanced = true;
+    if (phaseIdx >= phases.length) { finishWorkout(); return; }
+  }
+
+  if (advanced) {
+    phaseAccum  = elapsed;
+    phaseStart  = now;
+    announced10 = false;
+    speak(...phaseAnnouncement(phaseIdx));
+  }
+
+  const phase = phases[phaseIdx];
+  const rem   = phase.duration - elapsed;
 
   // Advance warning (configurable seconds before transition)
   if (announceSeconds > 0 && !announced10
@@ -294,40 +321,29 @@ function tick() {
     announced10 = true;
     const activity = phase.isCooldown ? 'uitlopen'
                    : phase.type === 'run' ? 'rennen' : 'wandelen';
-    speak(`Nog ${announceSeconds} seconden ${activity}`);
-  }
-
-  if (elapsed >= phase.duration) {
-    nextPhase(elapsed - phase.duration);
-    return;
+    speak(`Nog ${Math.ceil(rem)} seconden ${activity}`);
   }
 
   updateRunDisplay(rem);
-  rafId = requestAnimationFrame(tick);
 }
 
-function nextPhase(overshoot) {
-  phaseIdx++;
-
-  if (phaseIdx >= phases.length) {
-    // Workout complete
-    isRunning = false;
-    releaseWakeLock();
-    speak('Je training is klaar, goed gedaan!');
-    showResults(true);
-    return;
-  }
-
-  phaseAccum  = Math.max(0, overshoot);
-  announced10 = false;
-  speakThenStart(phaseAnnouncement(phaseIdx));
+function finishWorkout() {
+  phaseIdx  = phases.length - 1;   // voor de juiste totale tijd in de resultaten
+  phaseAccum = phases[phaseIdx].duration;
+  isPaused  = true;                // getElapsedSeconds() gebruikt dan phaseAccum
+  stopClock();
+  isRunning = false;
+  releaseWakeLock();
+  speak('Je training is klaar, goed gedaan!');
+  showResults(true);
+  isPaused  = false;
 }
 
 function pauseWorkout() {
   if (!isRunning || isPaused) return;
   isPaused    = true;
-  if (!isSpeechPending) phaseAccum += (Date.now() - phaseStart) / 1000;
-  cancelAnimationFrame(rafId);
+  phaseAccum += (Date.now() - phaseStart) / 1000;
+  stopClock();
   $btnPause.textContent = 'Hervatten';
   $btnPause.classList.add('resumed');
 }
@@ -337,19 +353,20 @@ function resumeWorkout() {
   isPaused   = false;
   $btnPause.textContent = 'Pauze';
   $btnPause.classList.remove('resumed');
-  if (!isSpeechPending) {
-    phaseStart = Date.now();
-    rafId = requestAnimationFrame(tick);
-  }
+  phaseStart = Date.now();
+  startClock();
 }
 
 function stopWorkout() {
+  // Klok bevriezen zodat de resultaten de echte trainingstijd tonen
+  if (!isPaused) phaseAccum += (Date.now() - phaseStart) / 1000;
+  isPaused  = true;
   isRunning = false;
-  isPaused  = false;
-  cancelAnimationFrame(rafId);
+  stopClock();
   releaseWakeLock();
   speechSynthesis.cancel();
   showResults(false);
+  isPaused  = false;
 }
 
 /* =====================================================
@@ -904,7 +921,7 @@ function lockScreen() {
   if (isLocked || !isRunning) return;
   isLocked = true;
   $lockOverlay.hidden = false;
-  updateRunDisplay();
+  if (isPaused) updateRunDisplay(); else tick();
   // Terugknop van Android afvangen zolang het slot actief is
   history.pushState({ hardloopLock: true }, '');
 }
