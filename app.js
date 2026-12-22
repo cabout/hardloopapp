@@ -22,6 +22,19 @@ const DEFAULT_SCHEMA = {
 const STORAGE_KEY = 'hardloop-schemas';
 
 /* =====================================================
+   ANDROID-APP (Capacitor)
+   In de Android WebView bestaan speechSynthesis en de
+   Wake Lock API niet; daar gebruiken we native plugins.
+   In de browser/PWA is CAP leeg en verandert er niets.
+   ===================================================== */
+
+const CAP        = window.capacitorExports || null;
+const IS_NATIVE  = !!(CAP && CAP.Capacitor.isNativePlatform());
+const NativeTTS  = IS_NATIVE ? CAP.registerPlugin('TextToSpeech') : null;
+const KeepAwake  = IS_NATIVE ? CAP.registerPlugin('KeepAwake')    : null;
+let nativeVoices = [];   // [{ name, lang, index }]
+
+/* =====================================================
    APP STATE
    ===================================================== */
 
@@ -122,6 +135,19 @@ function toast(msg) {
    ===================================================== */
 
 function speak(...texts) {
+  if (NativeTTS) {
+    texts.forEach((text, i) => {
+      NativeTTS.speak({
+        text,
+        lang:  selectedVoice ? selectedVoice.lang : 'nl-NL',
+        rate:  0.95,
+        pitch: 1.0,
+        voice: selectedVoice ? selectedVoice.index : undefined,
+        queueStrategy: i === 0 ? 0 : 1   // 0 = Flush, 1 = Add
+      }).catch(err => console.warn('TTS:', err));
+    });
+    return;
+  }
   if (!window.speechSynthesis) return;
   speechSynthesis.cancel();
   texts.forEach(text => {
@@ -132,6 +158,17 @@ function speak(...texts) {
     if (selectedVoice) u.voice = selectedVoice;
     speechSynthesis.speak(u);
   });
+}
+
+function stopSpeech() {
+  if (NativeTTS) { NativeTTS.stop().catch(() => {}); return; }
+  if (window.speechSynthesis) speechSynthesis.cancel();
+}
+
+// Alle beschikbare stemmen: native (Android-app) of van de browser
+function getVoiceList() {
+  if (IS_NATIVE) return nativeVoices;
+  return window.speechSynthesis ? speechSynthesis.getVoices() : [];
 }
 
 // Dutch duration for speech: "2 minuten", "1 minuut en 30 seconden", "45 seconden"
@@ -184,6 +221,10 @@ function stopClock() {
 // Vraag het scherm-aan-slot (opnieuw) aan. Android kan het zelf intrekken,
 // bijv. bij batterijbesparing of na een melding; dan vragen we het opnieuw.
 async function requestWakeLock() {
+  if (KeepAwake) {
+    if (isRunning) KeepAwake.keepAwake().catch(() => warnWakeLock('Scherm aan houden lukt niet.'));
+    return;
+  }
   if (!('wakeLock' in navigator)) {
     warnWakeLock('Deze browser kan het scherm niet aan houden.');
     return;
@@ -220,6 +261,7 @@ function acquireWakeLock() {
 }
 
 function releaseWakeLock() {
+  if (KeepAwake) KeepAwake.allowSleep().catch(() => {});
   if (wakeLock) { wakeLock.release().catch(() => {}); wakeLock = null; }
   if (wakeLockVis) {
     document.removeEventListener('visibilitychange', wakeLockVis);
@@ -372,7 +414,7 @@ function stopWorkout() {
   isRunning = false;
   stopClock();
   releaseWakeLock();
-  speechSynthesis.cancel();
+  stopSpeech();
   showResults(false);
   isPaused  = false;
 }
@@ -795,7 +837,7 @@ function bindEvents() {
   $voiceSelect.addEventListener('change', () => {
     prefVoiceName = $voiceSelect.value;
     localStorage.setItem(VOICE_KEY, prefVoiceName);
-    const v = speechSynthesis.getVoices().find(v => v.name === prefVoiceName);
+    const v = getVoiceList().find(v => v.name === prefVoiceName);
     selectedVoice = v || null;
     speak('Dit is de geselecteerde stem');
   });
@@ -859,7 +901,14 @@ function init() {
   prefVoiceName = localStorage.getItem(VOICE_KEY) || '';
 
   // Register BEFORE first call to avoid missing the voiceschanged event
-  if (window.speechSynthesis) {
+  if (NativeTTS) {
+    NativeTTS.getSupportedVoices()
+      .then(({ voices }) => {
+        nativeVoices = voices.map((v, i) => ({ name: v.name, lang: v.lang, index: i }));
+        loadVoices();
+      })
+      .catch(err => console.warn('TTS-stemmen:', err));
+  } else if (window.speechSynthesis) {
     speechSynthesis.addEventListener('voiceschanged', loadVoices);
     // Fallback: Chrome sometimes fires voiceschanged before addEventListener is called
     setTimeout(loadVoices, 100);
@@ -1151,7 +1200,7 @@ function deleteHistoryEntry(date) {
 function loadVoices() {
   if (!$voiceSelect) return;
 
-  const voices   = speechSynthesis.getVoices();
+  const voices   = getVoiceList();
   const nlVoices = voices.filter(v => v.lang.startsWith('nl'));
 
   // Not loaded yet — show placeholder and wait for voiceschanged
@@ -1190,7 +1239,7 @@ function loadVoices() {
 
 /* ===================================================== */
 
-if ('serviceWorker' in navigator) {
+if (!IS_NATIVE && 'serviceWorker' in navigator) {
   window.addEventListener('load', () => {
     navigator.serviceWorker.register('./sw.js')
       .catch(err => console.warn('SW registration failed:', err));
